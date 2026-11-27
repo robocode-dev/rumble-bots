@@ -91,7 +91,7 @@ def automated(number: int, sha: str, kind: str, reason: str, run_url: str, base_
         reason = "Draft PR or missing verdict: " + reason
     if kind == "escalate":
         status(sha, "pending", "Human moderator review required", run_url)
-        comment(number, f"{MODERATOR_MENTION} Moderation needs your decision for `{sha[:12]}`: {reason}\n\nThe required check stays pending. After reviewing, use `/moderation approve <reason>` or request changes.")
+        comment(number, f"{MODERATOR_MENTION} Moderation needs your decision for `{sha[:12]}`: {reason}\n\nThe required check stays pending. After reviewing, use `/moderation approve {sha[:12]} <reason>` or request changes.")
         return
     if kind == "reject":
         status(sha, "failure", "Bot validation or battle failed", run_url)
@@ -127,9 +127,12 @@ def human_override(number: int, sha: str, comment_id: int) -> None:
         raise GitHubError("PR is closed, retargeted, or has a newer commit")
     entry = api("GET", f"issues/comments/{comment_id}")
     body = entry["body"].strip()
-    match = re.fullmatch(r"/moderation approve\s+(.{10,500})", body, re.DOTALL)
+    # The approval names the commit the moderator reviewed, so a commit pushed after the review is never approved by it.
+    match = re.fullmatch(r"/moderation approve\s+([0-9a-f]{7,40})\s+(.{10,500})", body, re.DOTALL)
     if not match:
-        raise GitHubError("A moderation approval needs a stated reason")
+        raise GitHubError("A moderation approval needs the reviewed commit and a stated reason: /moderation approve <commit> <reason>")
+    if not sha.startswith(match.group(1)):
+        raise GitHubError(f"The approval names commit {match.group(1)}, but the pull request's head is now {sha[:12]}; review the new commit")
     moderator = entry["user"]["login"]
     if not active_moderator(moderator):
         raise GitHubError("Only an active Tank Royale Rumble moderator may approve an escalated PR")
@@ -138,7 +141,7 @@ def human_override(number: int, sha: str, comment_id: int) -> None:
     if moderation is None or moderation["state"] != "pending":
         raise GitHubError("Only a pending human escalation may be approved manually")
     status(sha, "success", "Human moderator review passed")
-    comment(number, f"@{moderator} accepted the escalated moderation for `{sha[:12]}`: {match.group(1).strip()}\n\nMerge remains a human action.")
+    comment(number, f"@{moderator} accepted the escalated moderation for `{sha[:12]}`: {match.group(2).strip()}\n\nMerge remains a human action.")
 
 
 def main() -> int:

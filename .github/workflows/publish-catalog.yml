@@ -82,10 +82,17 @@ jobs:
           python-version: '3.12'
       # The separate moderation job ran the submitted bot without write access. This publisher
       # runs only on trusted main and performs static catalog generation; it never launches bot code.
+      # Main may already hold a bot another pull request merged just after this one. Only the bots this pull request
+      # changed are given to its owner; a bot of another pull request stops this run, and its own run publishes it.
+      - name: List the merged pull request's changed paths
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ steps.submission.outputs.pull_request_number }}
+        run: gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --jq '.[].filename' > "$RUNNER_TEMP/submission-paths.txt"
       - name: Regenerate catalog without running bots
         env:
           BOT_OWNER: ${{ steps.submission.outputs.owner }}
-        run: GITHUB_SHA="$(git rev-parse HEAD)" python scripts/validate_bot.py --root . --owner "$BOT_OWNER" --generate
+        run: GITHUB_SHA="$(git rev-parse HEAD)" python scripts/validate_bot.py --root . --owner "$BOT_OWNER" --generate --submission-paths "$RUNNER_TEMP/submission-paths.txt"
       - uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349
         id: publisher
         with:

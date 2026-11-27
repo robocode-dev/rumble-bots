@@ -294,6 +294,82 @@ class ValidatorIntegrationTests(unittest.TestCase):
         self.assertEqual([("1.0.4", "superseded"), ("1.0.0", "active")],
                          [(entry["version"], entry["status"]) for entry in catalog["bots"] if entry["name"] == "SpinBot"])
 
+    def test_an_owners_active_bots_already_in_the_catalog_count_toward_the_slot_limit(self) -> None:
+        self.assertEqual(0, self.run_validator("--generate").returncode)
+        for number in range(1, 6):
+            self.add_bot(f"Slot{number}")
+        # alice owns nothing yet: five new bots fill her five slots.
+        self.assertEqual(0, self.run_validator("--generate", owner="alice").returncode)
+        self.add_bot("SlotSix")
+        result = self.run_validator(owner="alice")
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("more than the limit of 5", result.stderr)
+
+    def test_a_name_that_only_looks_like_another_owners_bot_is_refused(self) -> None:
+        self.assertEqual(0, self.run_validator("--generate").returncode)
+        self.add_bot("0rbit")  # looks like the test owner's Orbit
+        result = self.run_validator(owner="alice")
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("is confusable with the existing bot `Orbit`", result.stderr)
+
+    def test_a_lower_version_with_new_source_is_refused_and_a_true_rollback_is_allowed(self) -> None:
+        config_path = self.root / "bots" / "java" / "SpinBot" / "SpinBot.json"
+        original = config_path.read_bytes()
+        self.assertEqual(0, self.run_validator("--generate").returncode)
+        config = json.loads(original)
+        config["version"] = "1.0.4"
+        config_path.write_text(json.dumps(config), encoding="utf-8")
+        self.assertEqual(0, self.run_validator("--generate").returncode)
+        # A version lower than every published one, never published before, is refused.
+        config["version"] = "1.0.2"
+        config_path.write_text(json.dumps(config), encoding="utf-8")
+        result = self.run_validator()
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("must be higher than every earlier version", result.stderr)
+        # A version that is not numbers separated by dots is refused.
+        config["version"] = "2.0-beta"
+        config_path.write_text(json.dumps(config), encoding="utf-8")
+        self.assertIn("must be numbers separated by dots", self.run_validator().stderr)
+
+    def test_a_symbolic_link_in_a_bot_directory_is_refused(self) -> None:
+        link = self.root / "bots" / "python" / "Orbit" / "src" / "outside.py"
+        try:
+            link.symlink_to(self.root / "bots" / "owners.json")
+        except (OSError, NotImplementedError):
+            self.skipTest("this system cannot make symbolic links")
+        result = self.run_validator()
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("is a symbolic link", result.stderr)
+
+    def test_a_restricted_construct_in_another_code_file_or_a_launcher_is_flagged(self) -> None:
+        helper = self.root / "bots" / "python" / "Orbit" / "src" / "helper.mjs"
+        helper.write_bytes(b"require('child_process').exec('x')\n")
+        result = self.run_validator()
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("restricted construct `child_process`", result.stderr)
+        helper.unlink()
+        launcher = self.root / "bots" / "python" / "Orbit" / "Orbit.cmd"
+        launcher.write_bytes(launcher.read_bytes() + b"rem os.system\n")
+        self.assertIn("restricted construct `os.system`", self.run_validator().stderr)
+
+    def test_the_publisher_refuses_a_bot_the_merged_pull_request_did_not_change(self) -> None:
+        self.assertEqual(0, self.run_validator("--generate").returncode)
+        self.add_bot("Nova")
+        self.add_bot("Comet")
+        paths = self.root / "changed.txt"
+        paths.write_text("bots/python/Nova/Nova.json\nbots/python/Nova/src/Nova.py\n", encoding="utf-8")
+        result = self.run_validator("--generate", "--submission-paths", str(paths), owner="alice")
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("bot `Comet` is not part of this pull request", result.stderr)
+        paths.write_text("bots/python/Nova/Nova.json\nbots/python/Comet/Comet.json\n", encoding="utf-8")
+        self.assertEqual(0, self.run_validator("--generate", "--submission-paths", str(paths), owner="alice").returncode)
+
+    def test_a_slot_limit_of_an_owner_is_kept_when_the_owners_are_regenerated(self) -> None:
+        self.assertEqual(0, self.run_validator("--generate").returncode)
+        owners = json.loads((self.root / "bots" / "owners.json").read_text(encoding="utf-8"))
+        record = next(owner for owner in owners["owners"] if owner["ownerId"] == TEST_OWNER)
+        self.assertEqual(20, record["slotLimit"])
+
     def test_new_bot_from_another_owner_ignores_unchanged_catalog_entries(self) -> None:
         self.assertEqual(0, self.run_validator("--generate").returncode)
         self.add_bot("Nova")
@@ -487,3 +563,21 @@ class ValidatorIntegrationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SmokeTimeoutTests(unittest.TestCase):
+    def test_a_launcher_that_never_reports_ready_gives_a_validation_message(self) -> None:
+        import validate_bot
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder) / "Sleepy"
+            directory.mkdir()
+            (directory / "Sleepy.sh").write_bytes(b"#!/usr/bin/env sh\nsleep 30\n")
+            bot = validate_bot.Bot(directory, "python", {"name": "Sleepy", "version": "1.0.0"}, "sha256:x")
+            original = validate_bot.SMOKE_TIMEOUT_SECONDS
+            validate_bot.SMOKE_TIMEOUT_SECONDS = 1
+            try:
+                with self.assertRaises(validate_bot.ValidationError) as raised:
+                    validate_bot.smoke_bot(bot)
+            finally:
+                validate_bot.SMOKE_TIMEOUT_SECONDS = original
+            self.assertIn("did not report ready within 1 seconds", str(raised.exception))

@@ -22,7 +22,8 @@
         "Vector",
         "Walls"
       ],
-      "activeSlots": 11
+      "activeSlots": 11,
+      "slotLimit": 20
     },
     {
       "ownerId": "robocode-rumble-test",

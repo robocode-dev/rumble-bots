@@ -25,6 +25,10 @@ PLATFORMS = {
     "typescript": (".ts", "TypeScript", "@robocode.dev/tank-royale-bot-api"),
 }
 FORBIDDEN_SUFFIXES = {".dll", ".exe", ".jar", ".so", ".dylib", ".pyc", ".class", ".zip", ".tar", ".gz"}
+# The default number of active entries an owner may have; an owner record may set its own `slotLimit`.
+DEFAULT_SLOT_LIMIT = 5
+# Files the source scan reads as text besides each platform's source files: other code and the launchers themselves.
+SCANNED_TEXT_SUFFIXES = {".java", ".kt", ".cs", ".py", ".pyw", ".ts", ".js", ".mjs", ".cjs", ".tsx", ".jsx", ".sh", ".cmd", ".bat", ".ps1"}
 FORBIDDEN_TOKENS = ("processbuilder", "runtime.exec", "subprocess", "os.system", "child_process", "system.diagnostics.process", "socket", "ctypes", "dllimport", "eval(")
 TYPESCRIPT_API = "@robocode.dev/tank-royale-bot-api"
 # Teams play only this game type; an individual bot must declare it to be a team member.
@@ -127,8 +131,18 @@ def check_line_endings(directory: Path) -> None:
             raise ValidationError(f"{directory}: {relative} has Windows line endings (CRLF); convert it to Unix line endings (LF)")
 
 
+def reject_links(directory: Path) -> None:
+    """Reject symbolic links, so the hash and the scans read only what the bot's own directory holds."""
+    if directory.is_symlink():
+        raise ValidationError(f"{directory}: a bot directory must not be a symbolic link")
+    for path in sorted(directory.rglob("*")):
+        if path.is_symlink():
+            raise ValidationError(f"{directory}: {path.relative_to(directory).as_posix()} is a symbolic link, which is not allowed")
+
+
 def validate_bot(platform_key: str, directory: Path, *, smoke: bool) -> Bot:
     source_extension, expected_platform, api_token = PLATFORMS[platform_key]
+    reject_links(directory)
     config = read_json(directory / f"{directory.name}.json")
     for field in ("name", "version", "authors", "license"):
         if not config.get(field):
@@ -185,8 +199,13 @@ def validate_bot(platform_key: str, directory: Path, *, smoke: bool) -> Bot:
             continue
         if path.suffix.lower() in FORBIDDEN_SUFFIXES:
             raise ValidationError(f"{path}: binary and archive artifacts are not allowed")
+    # Every code file and the launchers are scanned, not only the platform's own source files, so a helper in another
+    # language or a launcher cannot hide a restricted construct.
+    scanned = [path for path in directory.rglob("*")
+               if path.is_file() and "__pycache__" not in path.parts and path.suffix.lower() in SCANNED_TEXT_SUFFIXES]
+    scanned_text = "\n".join(path.read_text(encoding="utf-8", errors="replace") for path in scanned).lower()
     for token in FORBIDDEN_TOKENS:
-        if token in source_text:
+        if token in scanned_text:
             raise ValidationError(f"{directory}: source contains restricted construct `{token}` for moderator review")
     bot = Bot(directory, platform_key, config, tree_hash(directory))
     if smoke:
@@ -276,11 +295,46 @@ def smoke_bot(bot: Bot) -> None:
         python_executable = "/" + python_executable[0].lower() + python_executable[2:].replace("\\", "/")
     environment = os.environ | {"RUMBLE_PYTHON": python_executable, "RUMBLE_SMOKE": "1"}
     try:
-        completed = subprocess.run(["sh", str(script)], cwd=bot.directory, env=environment, text=True, capture_output=True, timeout=20, check=False)
+        # The launcher runs in a group of its own, so a timeout stops it with every process it started.
+        process = subprocess.Popen(["sh", str(script)], cwd=bot.directory, env=environment, text=True,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=os.name != "nt")
     except OSError as error:
         raise ValidationError(f"{bot.directory}: cannot start source-run smoke check: {error}") from error
+    try:
+        stdout, stderr = process.communicate(timeout=SMOKE_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        stop_group(process)
+        raise ValidationError(f"{bot.directory}: source-run smoke check did not report ready within {SMOKE_TIMEOUT_SECONDS} seconds")
+    completed = subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
     if completed.returncode != 0 or f"RUMBLE_SMOKE_READY {bot.name}" not in completed.stdout:
         raise ValidationError(f"{bot.directory}: source-run smoke check failed: {completed.stderr.strip() or completed.stdout.strip()}")
+
+
+SMOKE_TIMEOUT_SECONDS = 20
+
+
+def stop_group(process: subprocess.Popen) -> None:
+    """Stop a launcher and every process it started, then collect it so no pipe is left open."""
+    try:
+        if os.name != "nt":
+            os.killpg(process.pid, 9)
+        else:
+            subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True, check=False)
+    except (OSError, ProcessLookupError):
+        pass
+    try:
+        process.communicate(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+
+
+def version_key(version: str) -> tuple[int, ...] | None:
+    """The numeric parts of a dotted version such as 1.0 or 1.0.0, padded to three, or None for any other form."""
+    parts = version.split(".")
+    if not 1 <= len(parts) <= 4 or not all(part.isdigit() for part in parts):
+        return None
+    numbers = [int(part) for part in parts]
+    return tuple(numbers + [0] * (3 - len(numbers)))
 
 
 def disqualified_bot_names(banned: dict[str, Any]) -> set[str]:
@@ -324,6 +378,16 @@ def check_governance(bots: list[Bot], root: Path, owner: str) -> None:
     catalog_by_name = {entry["name"]: entry for entry in catalog_entries if entry.get("status") == "active"}
     submitted_bots = unpublished_bots(bots, catalog_entries)
     owner_by_bot = {name: record for record in owners.get("owners", []) for name in record.get("bots", [])}
+    # Every name already known, with its owner, so a new name that only looks like another owner's is refused.
+    known_skeletons: dict[str, tuple[str, dict[str, Any] | None]] = {}
+    for name in [entry.get("name", "") for entry in catalog_entries] + list(owner_by_bot):
+        if name:
+            known_skeletons.setdefault(skeleton(name), (name, owner_by_bot.get(name)))
+    versions_by_name: dict[str, list[str]] = {}
+    hashes_by_version: dict[tuple[str, str], str] = {}
+    for entry in catalog_entries:
+        versions_by_name.setdefault(entry.get("name", ""), []).append(str(entry.get("version", "")))
+        hashes_by_version.setdefault((entry.get("name", ""), str(entry.get("version", ""))), entry.get("sourceHash", ""))
     seen_skeletons: dict[str, str] = {}
     for bot in submitted_bots:
         if bot.name in disqualified_names:
@@ -335,18 +399,41 @@ def check_governance(bots: list[Bot], root: Path, owner: str) -> None:
         if previous is not None and previous != bot.name:
             raise ValidationError(f"bot `{bot.name}` is confusable with `{previous}`")
         seen_skeletons[bot_skeleton] = bot.name
+        known = known_skeletons.get(bot_skeleton)
+        if known is not None and known[0] != bot.name and (known[1] is None or owner not in known[1].get("accounts", [])):
+            raise ValidationError(f"bot `{bot.name}` is confusable with the existing bot `{known[0]}`")
         existing_owner = owner_by_bot.get(bot.name)
         if existing_owner is not None and owner not in existing_owner.get("accounts", []):
             raise ValidationError(f"bot `{bot.name}` belongs to owner `{existing_owner['ownerId']}`")
+        # A version is numbers separated by dots. A version published before keeps its source, so going back to it is a
+        # true rollback; any other new version is higher than every version of the name published before.
+        submitted_version = version_key(str(bot.config["version"]))
+        if submitted_version is None:
+            raise ValidationError(f"bot `{bot.name}` version `{bot.config['version']}` must be numbers separated by dots, such as 1.0.0")
+        published_hash = hashes_by_version.get((bot.name, str(bot.config["version"])))
+        active_now = catalog_by_name.get(bot.name)
+        if active_now is not None and active_now.get("version") == bot.config["version"] and active_now.get("sourceHash") != bot.source_hash:
+            raise ValidationError(f"bot `{bot.name}` changed source without increasing its version")
+        if published_hash is not None:
+            if published_hash != bot.source_hash:
+                raise ValidationError(f"bot `{bot.name}` version {bot.config['version']} was published before with other source; "
+                                      f"give the changed source a new, higher version")
+        else:
+            earlier = [key for key in (version_key(v) for v in versions_by_name.get(bot.name, [])) if key is not None]
+            if earlier and submitted_version <= max(earlier):
+                raise ValidationError(f"bot `{bot.name}` version {bot.config['version']} must be higher than every earlier version, "
+                                      f"the highest being {'.'.join(map(str, max(earlier)))}")
         previous = catalog_by_name.get(bot.name)
         if previous is not None and previous.get("version") == bot.config["version"] and previous.get("sourceHash") != bot.source_hash:
             raise ValidationError(f"bot `{bot.name}` changed source without increasing its version")
-    active_by_owner: dict[str, int] = {}
-    for bot in submitted_bots:
-        if bot.name not in owner_by_bot:
-            active_by_owner[owner] = active_by_owner.get(owner, 0) + 1
-    if active_by_owner.get(owner, 0) > 5:
-        raise ValidationError(f"owner `{owner}` exceeds the five active bot slot limit")
+    # The slots count the owner's active bots already in the catalog as well as the new ones in this submission.
+    owner_record = next((record for record in owners.get("owners", []) if owner in record.get("accounts", [])), None)
+    owned = set(owner_record.get("bots", [])) if owner_record else set()
+    already_active = {name for name in catalog_by_name if name in owned}
+    new_names = {bot.name for bot in submitted_bots if bot.name not in owner_by_bot}
+    limit = int(owner_record.get("slotLimit", DEFAULT_SLOT_LIMIT)) if owner_record else DEFAULT_SLOT_LIMIT
+    if new_names and len(already_active | new_names) > limit:
+        raise ValidationError(f"owner `{owner}` would have {len(already_active | new_names)} active bots, more than the limit of {limit}")
 
 
 def generated_catalog(bots: list[Bot], root: Path, owner: str, generated_at: datetime | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -365,6 +452,7 @@ def generated_catalog(bots: list[Bot], root: Path, owner: str, generated_at: dat
         record["ownerId"]: {
             "accounts": record.get("accounts", []),
             "bots": set(record.get("bots", [])),
+            **({"slotLimit": record["slotLimit"]} if "slotLimit" in record else {}),
         }
         for record in existing_owners.get("owners", [])
     }
@@ -382,6 +470,7 @@ def generated_catalog(bots: list[Bot], root: Path, owner: str, generated_at: dat
                 "accounts": owner_record["accounts"],
                 "bots": sorted(owner_record["bots"]),
                 "activeSlots": len(owner_record["bots"] & active_names),
+                **({"slotLimit": owner_record["slotLimit"]} if "slotLimit" in owner_record else {}),
             }
             for owner_id, owner_record in sorted(owners.items())
         ],
@@ -417,6 +506,16 @@ def generated_catalog(bots: list[Bot], root: Path, owner: str, generated_at: dat
     return catalog, owner_data
 
 
+def check_submission_paths(bots: list[Bot], root: Path, changed_paths: list[str]) -> None:
+    """Refuse to publish a bot the merged pull request did not change, which another pull request must publish."""
+    catalog_entries = read_json(root / "bots" / "index.json").get("bots", []) if (root / "bots" / "index.json").exists() else []
+    changed = [path.strip().strip("/") for path in changed_paths if path.strip()]
+    for bot in unpublished_bots(bots, catalog_entries):
+        folder = bot.directory.relative_to(root).as_posix()
+        if not any(path == folder or path.startswith(folder + "/") for path in changed):
+            raise ValidationError(f"bot `{bot.name}` is not part of this pull request; its own publish run publishes it")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
@@ -425,6 +524,9 @@ def main() -> int:
     parser.add_argument("--generate", action="store_true")
     parser.add_argument("--skip-governance", action="store_true", help="Validate all bots without attributing unpublished changes to the supplied owner")
     parser.add_argument("--generated-at", help="UTC timestamp for reproducible catalog verification")
+    parser.add_argument("--submission-paths", type=Path,
+                        help="With --generate: a file listing the paths the merged pull request changed, one per line; "
+                             "every unpublished bot must be among them, so no other pull request's bot is given to --owner")
     arguments = parser.parse_args()
     if arguments.skip_governance and arguments.generate:
         parser.error("--skip-governance cannot be used with --generate")
@@ -443,6 +545,8 @@ def main() -> int:
         bots = resolve_teams([validate_bot(platform, directory, smoke=arguments.smoke) for platform, directory in bot_directories(root)])
         if not arguments.skip_governance:
             check_governance(bots, root, arguments.owner)
+        if arguments.generate and arguments.submission_paths:
+            check_submission_paths(bots, root, arguments.submission_paths.read_text(encoding="utf-8").splitlines())
         if arguments.generate:
             catalog, owners = generated_catalog(bots, root, arguments.owner, generated_at)
             (root / "bots" / "index.json").write_text(json.dumps(catalog, indent=2) + "\n", encoding="utf-8")

@@ -243,7 +243,7 @@ class ExactCommitDecisionTest(unittest.TestCase):
             if path == "pulls/12":
                 return self.pr
             if path == "issues/comments/42":
-                return {"body": "/moderation approve Reviewed the extra source", "user": {"login": "reviewer"}}
+                return {"body": f"/moderation approve {SHA[:12]} Reviewed the extra source", "user": {"login": "reviewer"}}
             if path == f"commits/{SHA}/status":
                 return {"statuses": [{"context": moderate.CONTEXT, "state": "pending"}]}
             return {}
@@ -257,12 +257,37 @@ class ExactCommitDecisionTest(unittest.TestCase):
                             for _, path, payload in calls))
         self.assertFalse(any(path == "pulls/12/merge" for _, path, _ in calls))
 
+    def test_an_approval_of_an_earlier_commit_does_not_approve_a_newer_head(self):
+        def fake_api(method, path, payload=None):
+            if path == "pulls/12":
+                return self.pr
+            if path == "issues/comments/42":
+                return {"body": "/moderation approve 0123456789ab Reviewed the earlier commit", "user": {"login": "reviewer"}}
+            raise AssertionError("No status or merge may be written")
+
+        with patch.object(moderate, "api", side_effect=fake_api), patch.object(moderate, "active_moderator", return_value=True):
+            with self.assertRaises(moderate.GitHubError) as raised:
+                moderate.human_override(12, SHA, 42)
+        self.assertIn("review the new commit", str(raised.exception))
+
+    def test_an_approval_without_the_commit_is_refused(self):
+        def fake_api(method, path, payload=None):
+            if path == "pulls/12":
+                return self.pr
+            if path == "issues/comments/42":
+                return {"body": "/moderation approve Reviewed the extra source", "user": {"login": "reviewer"}}
+            raise AssertionError("No status or merge may be written")
+
+        with patch.object(moderate, "api", side_effect=fake_api), patch.object(moderate, "active_moderator", return_value=True):
+            with self.assertRaises(moderate.GitHubError):
+                moderate.human_override(12, SHA, 42)
+
     def test_other_commenter_cannot_clear_an_escalation(self):
         def fake_api(method, path, payload=None):
             if path == "pulls/12":
                 return self.pr
             if path == "issues/comments/42":
-                return {"body": "/moderation approve Looks good to me", "user": {"login": "someone-else"}}
+                return {"body": f"/moderation approve {SHA[:12]} Looks good to me", "user": {"login": "someone-else"}}
             raise AssertionError("No status or merge may be written")
 
         with patch.object(moderate, "api", side_effect=fake_api), patch.object(
