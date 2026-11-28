@@ -83,7 +83,7 @@ def automated(number: int, sha: str, kind: str, reason: str, run_url: str, base_
         return
     if base_sha and pr["base"]["sha"] != base_sha:
         status(sha, "pending", "Base changed during moderation", run_url)
-        comment(number, f"{MODERATOR_MENTION} The target branch changed while `{sha[:12]}` was being tested. Please review the current base and retry or resolve with `/moderation approve <reason>`.")
+        comment(number, f"{MODERATOR_MENTION} The target branch changed while `{sha[:12]}` was being tested. Please review the current base and retry or resolve with `/moderation approve {sha[:12]} <reason>`.")
         return
     reason = reason.strip()[:1200] or "Moderation did not produce a reason"
     if pr["draft"] or kind not in {"clean", "catalog", "reject", "escalate"}:

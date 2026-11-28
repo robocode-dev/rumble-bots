@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from subprocess import CalledProcessError, CompletedProcess
 from unittest.mock import patch
@@ -53,7 +53,7 @@ class SubmissionEligibilityTest(unittest.TestCase):
                 self.assertEqual(assess.scan_source(bot), [])
                 self.assertEqual(assess.scan_files(bot), [])
 
-    def test_a_csharp_project_that_differs_from_the_template_needs_human(self):
+    def test_RBC040_IntegrationNegative_a_csharp_project_that_differs_from_the_template_needs_human(self):
         with tempfile.TemporaryDirectory() as temp:
             bot = copy_template(Path(temp), "csharp", "Sharp")
             self.assertEqual(assess.check_project("csharp", "Sharp", bot), [], "the renamed template is trusted")
@@ -90,6 +90,11 @@ class ModeratorChangeAssessmentTest(unittest.TestCase):
         self.write_banned()
         self.generate("owner")
         self.base = self.commit("fixture")
+        # The fixture's bots were merged just now; the other tests judge a later day, so the daily rule stays out of them.
+        self.later = datetime.now(UTC) + timedelta(days=2)
+        clock = patch.object(assess, "now", lambda: self.later)
+        clock.start()
+        self.addCleanup(clock.stop)
 
     def write_banned(self, owners=(), bots=()):
         banned = {"bannedOwners": [{"account": account} for account in owners],
@@ -162,6 +167,53 @@ class ModeratorChangeAssessmentTest(unittest.TestCase):
         verdict = self.assess_head(owner="someone")
         self.assertEqual("escalate", verdict.kind)
         self.assertIn("Lone 1.0.0 matches an existing catalog entry", verdict.reason)
+
+    def new_version_of_lone(self):
+        config = self.root / "bots" / "python" / "Lone" / "Lone.json"
+        data = json.loads(config.read_bytes())
+        data["version"] = "1.0.1"
+        config.write_bytes(json.dumps(data).encode("utf-8") + b"\n")
+
+    def merged_at(self):
+        """When the fixture's bots were merged; the daily rule's tests judge that same UTC day, even across midnight."""
+        return datetime.fromisoformat(self.git("log", "-1", "--format=%cI", self.base)).astimezone(UTC)
+
+    def test_RBC039_IntegrationNegative_a_second_published_version_on_the_same_utc_day_is_refused(self):
+        # Lone was merged just now, so a new version today is refused and says from when it can be sent.
+        self.later = self.merged_at()
+        self.new_version_of_lone()
+        verdict = self.assess_head(owner="owner")
+        self.assertEqual("reject", verdict.kind)
+        self.assertIn("Lone already got a published version today", verdict.reason)
+        tomorrow = (datetime.fromisoformat(self.git("log", "-1", "--format=%cI", self.base)).astimezone(UTC) + timedelta(days=1)).date()
+        self.assertIn(f"From {tomorrow.isoformat()} 00:00 UTC, close and reopen this pull request", verdict.reason)
+
+    def test_RBC039_IntegrationPositive_a_new_version_on_a_later_utc_day_goes_on_to_the_other_checks(self):
+        self.new_version_of_lone()
+        # This repository has no templates; the launcher and project comparisons have tests of their own.
+        with patch.object(assess, "run_battle", return_value=assess.Verdict("clean", "battle passed")) as battle, \
+                patch.object(assess, "check_launchers", return_value=[]), patch.object(assess, "check_project", return_value=[]):
+            verdict = self.assess_head(owner="owner")
+        self.assertEqual(("clean", "battle passed"), (verdict.kind, verdict.reason))
+        battle.assert_called_once()
+
+    def test_RBC039_IntegrationPositive_a_bot_never_merged_before_is_not_held_by_the_daily_rule(self):
+        self.later = self.merged_at()
+        with patch.object(assess, "ROOT", self.root):
+            self.assertIsNone(assess.published_today(self.base, "bots/python/Newcomer"))
+            self.assertIsNotNone(assess.published_today(self.base, "bots/python/Lone"))
+
+    def test_RBC039_IntegrationPositive_a_moderator_may_remove_a_bot_on_the_day_it_was_published(self):
+        # The daily rule holds a submission, never a moderator pulling the bot that was published today.
+        self.later = self.merged_at()
+        verdict = self.assess_removal("bots/python/Lone")
+        self.assertEqual(("escalate", "Moderator change needs review: removed bots/python/Lone"), (verdict.kind, verdict.reason))
+
+    def test_RBC039_IntegrationNegative_regenerating_the_catalog_never_applies_the_daily_rule(self):
+        # The rule lives only in the assessment of a submission; the catalog generator does not know it.
+        generator = (assess.ROOT / "scripts" / "validate_bot.py").read_text(encoding="utf-8")
+        self.assertNotIn("published_today", generator)
+        self.assertNotIn("published version per UTC day", generator)
 
 
 class ExactCommitDecisionTest(unittest.TestCase):

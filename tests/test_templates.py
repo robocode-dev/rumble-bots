@@ -170,7 +170,7 @@ class TemplateSubmissionTests(unittest.TestCase):
         self.assertIn("locked peerDependencies must be an object", result.stderr)
         self.assertNotIn("Traceback", result.stderr)
 
-    def test_csharp_project_may_reference_only_the_official_api_and_run_no_build_step(self) -> None:
+    def test_RBC040_IntegrationNegative_csharp_project_may_reference_only_the_official_api_and_run_no_build_step(self) -> None:
         # A C# bot is built on every contributor's computer, and building can run code.
         api = '<PackageReference Include="Robocode.TankRoyale.BotApi" Version="1.3.1" />'
         cases = {
@@ -198,7 +198,7 @@ class TemplateSubmissionTests(unittest.TestCase):
                 finally:
                     shutil.rmtree(directory)
 
-    def test_csharp_bot_may_not_carry_files_that_change_how_it_is_built(self) -> None:
+    def test_RBC040_IntegrationNegative_csharp_bot_may_not_carry_files_that_change_how_it_is_built(self) -> None:
         for name in ("global.json", "NuGet.Config", "Directory.Build.props", "Directory.Build.targets", "src/extra.targets", "Directory.Build.rsp"):
             with self.subTest(name=name):
                 directory = copy_template(self.root, "csharp", "Sharp")
@@ -212,3 +212,8 @@ class TemplateSubmissionTests(unittest.TestCase):
         directory = copy_template(self.root, "csharp", "Sharp")
         (directory / "src" / "Other.csproj").write_bytes((directory / "Sharp.csproj").read_bytes())
         self.assertIn("exactly one project", self.validate().stderr)
+
+    def test_RBC040_IntegrationPositive_the_csharp_template_project_passes(self) -> None:
+        copy_template(self.root, "csharp", "Sharp")
+        result = self.validate()
+        self.assertEqual(0, result.returncode, result.stderr)

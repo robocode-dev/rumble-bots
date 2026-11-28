@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -187,6 +188,25 @@ def assess_moderator_change(pr_root: Path, removed: set[str], banned_changed: bo
     return Verdict("escalate", "Moderator change needs review: " + "; ".join(changes))
 
 
+def now() -> datetime:
+    """The current time; tests replace it."""
+    return datetime.now(UTC)
+
+
+def published_today(base: str, bot_path: str) -> datetime | None:
+    """
+    When a merge into main at [base] last changed [bot_path], if that was on the current UTC day. People moderate the
+    Rumble's bots, so a bot gets at most one published version per UTC day. Main's own merges are read, not the
+    catalog, because the catalog is regenerated only after a merge. Only a submission is checked; regenerating the
+    catalog never runs this.
+    """
+    last = git("log", "--first-parent", "-1", "--format=%cI", base, "--", bot_path)
+    if not last:
+        return None
+    when = datetime.fromisoformat(last).astimezone(UTC)
+    return when if when.date() == now().date() else None
+
+
 def assess(base: str, head: str, owner: str) -> Verdict:
     if not re.fullmatch(r"[0-9a-f]{40}", base) or not re.fullmatch(r"[0-9a-f]{40}", head):
         return Verdict("escalate", "Invalid Git revision in PR event")
@@ -214,6 +234,16 @@ def assess(base: str, head: str, owner: str) -> Verdict:
             if not bot_path:
                 return Verdict("escalate", reason)
             directory = pr_root / bot_path
+            # Only a submission, a bot folder the pull request still holds, is held by the daily rule; a moderator's
+            # removal of the bot has already gone its own way above.
+            if directory.is_dir():
+                published = published_today(base, bot_path)
+                if published is not None:
+                    tomorrow = (published + timedelta(days=1)).date().isoformat()
+                    return Verdict("reject", f"{bot_path.rsplit('/', 1)[-1]} already got a published version today, at "
+                                   f"{published.strftime('%H:%M')} UTC. People moderate the Rumble's bots, so a bot gets at "
+                                   f"most one published version per UTC day. From {tomorrow} 00:00 UTC, close and reopen this "
+                                   f"pull request, or push to it, and it is checked again.")
             platform = bot_path.split("/")[1]
             name = directory.name
             try:
