@@ -49,8 +49,17 @@ class SubmissionEligibilityTest(unittest.TestCase):
             with self.subTest(platform=platform):
                 bot = assess.ROOT / "templates" / platform / "StarterBot"
                 self.assertEqual(assess.check_launchers(platform, "StarterBot", bot), [])
+                self.assertEqual(assess.check_project(platform, "StarterBot", bot), [])
                 self.assertEqual(assess.scan_source(bot), [])
                 self.assertEqual(assess.scan_files(bot), [])
+
+    def test_a_csharp_project_that_differs_from_the_template_needs_human(self):
+        with tempfile.TemporaryDirectory() as temp:
+            bot = copy_template(Path(temp), "csharp", "Sharp")
+            self.assertEqual(assess.check_project("csharp", "Sharp", bot), [], "the renamed template is trusted")
+            project = bot / "Sharp.csproj"
+            project.write_text(project.read_text(encoding="utf-8").replace("<Nullable>enable</Nullable>", "<Nullable>disable</Nullable>"), encoding="utf-8")
+            self.assertEqual(["Sharp.csproj differs from the trusted template project"], assess.check_project("csharp", "Sharp", bot))
 
     def test_container_failure_escalates_but_bot_failure_requests_changes(self):
         bot = assess.ROOT / "templates" / "java" / "StarterBot"

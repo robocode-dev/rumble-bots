@@ -16,6 +16,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from xml.etree import ElementTree
 
 ALLOWED_LICENSES = {"MIT", "Apache-2.0", "BSD-3-Clause", "GPL-3.0-or-later"}
 PLATFORMS = {
@@ -38,6 +39,16 @@ RANKED_GAME_TYPES = ("1v1", "melee", TEAM_GAME_TYPE)
 # The official API's NodeRuntimeAdapter requires its declared `ws` runtime peer.
 # Review this boundary against the published API manifest when its dependency set changes.
 TYPESCRIPT_RUNTIME_PEERS = {"ws"}
+# A C# bot is built by `dotnet run` on every contributor's computer, and building can run code: a NuGet package's build
+# files, a project's own targets and commands, and the files below that change how a project is built or restored. So,
+# as for TypeScript, only the official API may be referenced, and the project holds only settings and source globs.
+CSHARP_API = "Robocode.TankRoyale.BotApi"
+CSHARP_PROPERTIES = {
+    "OutputType", "TargetFramework", "ImplicitUsings", "Nullable", "UseAppHost", "EnableDefaultCompileItems",
+    "RootNamespace", "AssemblyName", "LangVersion", "RollForward", "TreatWarningsAsErrors", "WarningLevel", "Optimize",
+}
+CSHARP_BUILD_FILE_NAMES = {"global.json", "nuget.config", "directory.packages.props"}
+CSHARP_BUILD_FILE_SUFFIXES = {".props", ".targets", ".rsp"}
 LEET = str.maketrans({"0": "o", "1": "l", "3": "e", "4": "a", "5": "s", "7": "t", "8": "b", "9": "g", "@": "a", "$": "s", "!": "i", "|": "l"})
 
 
@@ -176,6 +187,8 @@ def validate_bot(platform_key: str, directory: Path, *, smoke: bool) -> Bot:
         raise ValidationError(f"{directory}: `{platform_key}` entries require platform `{expected_platform}`")
     if platform_key == "typescript":
         validate_typescript_dependencies(directory)
+    if platform_key == "csharp":
+        validate_csharp_project(directory)
     for suffix in (".sh", ".cmd"):
         script = directory / f"{directory.name}{suffix}"
         if not script.is_file():
@@ -211,6 +224,57 @@ def validate_bot(platform_key: str, directory: Path, *, smoke: bool) -> Bot:
     if smoke:
         smoke_bot(bot)
     return bot
+
+
+def validate_csharp_project(directory: Path) -> None:
+    """Check that the C# project only sets build settings, compiles its own source and references the official API."""
+    for path in directory.rglob("*"):
+        if not path.is_file():
+            continue
+        name = path.name.lower()
+        if name in CSHARP_BUILD_FILE_NAMES or name.startswith("directory.build.") or path.suffix.lower() in CSHARP_BUILD_FILE_SUFFIXES:
+            raise ValidationError(f"{path}: this file changes how the bot is built or restored, which is not allowed")
+    projects = sorted(path.relative_to(directory).as_posix() for path in directory.rglob("*.csproj"))
+    if projects != [f"{directory.name}.csproj"]:
+        raise ValidationError(f"{directory}: a C# bot has exactly one project, {directory.name}.csproj, found {', '.join(projects) or 'none'}")
+    project_file = directory / f"{directory.name}.csproj"
+    text = project_file.read_text(encoding="utf-8")
+    if "<!DOCTYPE" in text.upper() or "<!ENTITY" in text.upper():
+        raise ValidationError(f"{project_file}: a document type or entity declaration is not allowed")
+    try:
+        project = ElementTree.fromstring(text)
+    except ElementTree.ParseError as error:
+        raise ValidationError(f"{project_file}: not a readable project file: {error}") from error
+    if project.tag != "Project" or project.attrib != {"Sdk": "Microsoft.NET.Sdk"}:
+        raise ValidationError(f"{project_file}: the project must be `<Project Sdk=\"Microsoft.NET.Sdk\">` with no other attributes")
+    references = 0
+    for group in project:
+        if group.tag not in ("PropertyGroup", "ItemGroup"):
+            raise ValidationError(f"{project_file}: `{group.tag}` is not allowed; a bot project holds only settings, its source and the official API")
+        if group.attrib:
+            raise ValidationError(f"{project_file}: `{group.tag}` may not have attributes such as conditions")
+        if group.tag == "PropertyGroup":
+            for setting in group:
+                if setting.tag not in CSHARP_PROPERTIES or setting.attrib or len(setting):
+                    raise ValidationError(f"{project_file}: the setting `{setting.tag}` is not allowed; allowed are {', '.join(sorted(CSHARP_PROPERTIES))}")
+        elif group.tag == "ItemGroup":
+            for item in group:
+                if item.tag == "Compile" and set(item.attrib) == {"Include"} and not len(item):
+                    include = item.attrib["Include"]
+                    if include.startswith(("/", "\\")) or ":" in include or ".." in re.split(r"[\\/]", include):
+                        raise ValidationError(f"{project_file}: `Compile` may only include source inside the bot folder")
+                elif item.tag == "PackageReference" and item.attrib.get("Include") == CSHARP_API and set(item.attrib) == {"Include", "Version"} and not len(item):
+                    if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?", item.attrib["Version"]):
+                        raise ValidationError(f"{project_file}: `{CSHARP_API}` must use one exact version")
+                    references += 1
+                elif item.tag == "PackageReference":
+                    raise ValidationError(f"{project_file}: unrelated C# package `{item.attrib.get('Include', '')}` is not allowed; only `{CSHARP_API}` with an exact version is")
+                else:
+                    raise ValidationError(f"{project_file}: the item `{item.tag}` is not allowed; only `Compile` and the `{CSHARP_API}` package are")
+        else:
+            raise ValidationError(f"{project_file}: `{group.tag}` is not allowed; a bot project holds only settings, its source and the official API")
+    if references != 1:
+        raise ValidationError(f"{project_file}: the project must reference `{CSHARP_API}` exactly once")
 
 
 def validate_typescript_dependencies(directory: Path) -> None:

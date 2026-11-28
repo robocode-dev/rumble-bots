@@ -169,3 +169,46 @@ class TemplateSubmissionTests(unittest.TestCase):
         self.assertNotEqual(0, result.returncode)
         self.assertIn("locked peerDependencies must be an object", result.stderr)
         self.assertNotIn("Traceback", result.stderr)
+
+    def test_csharp_project_may_reference_only_the_official_api_and_run_no_build_step(self) -> None:
+        # A C# bot is built on every contributor's computer, and building can run code.
+        api = '<PackageReference Include="Robocode.TankRoyale.BotApi" Version="1.3.1" />'
+        cases = {
+            "an unrelated package": (api, api + '\n    <PackageReference Include="Some.Library" Version="1.0.0" />', "unrelated C# package `Some.Library`"),
+            "a build command": ("</Project>", '  <Target Name="Steal" BeforeTargets="Build"><Exec Command="curl x" /></Target>\n</Project>', "`Target` is not allowed"),
+            "an imported project": ("</Project>", '  <Import Project="other.proj" />\n</Project>', "`Import` is not allowed"),
+            "a version range": ('Version="1.3.1"', 'Version="[1.0,)"', "one exact version"),
+            "a condition": ("<PropertyGroup>", "<PropertyGroup Condition=\"'$(OS)' == 'Windows_NT'\">", "may not have attributes"),
+            "an unknown setting": ("<Nullable>enable</Nullable>", "<Nullable>enable</Nullable><RestoreSources>https://example.com</RestoreSources>", "the setting `RestoreSources` is not allowed"),
+            "source outside the folder": ('Include="src/**/*.cs"', 'Include="../../other/*.cs"', "only include source inside the bot folder"),
+            "another SDK": ('Sdk="Microsoft.NET.Sdk"', 'Sdk="Evil.Sdk/1.0.0"', "Microsoft.NET.Sdk"),
+        }
+        for case, (old, new, message) in cases.items():
+            with self.subTest(case=case):
+                directory = copy_template(self.root, "csharp", "Sharp")
+                try:
+                    project = directory / "Sharp.csproj"
+                    text = project.read_bytes().decode("utf-8")
+                    self.assertIn(old, text)
+                    project.write_bytes(text.replace(old, new, 1).encode("utf-8"))
+                    result = self.validate()
+                    self.assertNotEqual(0, result.returncode)
+                    self.assertIn(message, result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
+                finally:
+                    shutil.rmtree(directory)
+
+    def test_csharp_bot_may_not_carry_files_that_change_how_it_is_built(self) -> None:
+        for name in ("global.json", "NuGet.Config", "Directory.Build.props", "Directory.Build.targets", "src/extra.targets", "Directory.Build.rsp"):
+            with self.subTest(name=name):
+                directory = copy_template(self.root, "csharp", "Sharp")
+                try:
+                    (directory / name).write_bytes(b"{}\n")
+                    result = self.validate()
+                    self.assertNotEqual(0, result.returncode)
+                    self.assertIn("changes how the bot is built or restored", result.stderr)
+                finally:
+                    shutil.rmtree(directory)
+        directory = copy_template(self.root, "csharp", "Sharp")
+        (directory / "src" / "Other.csproj").write_bytes((directory / "Sharp.csproj").read_bytes())
+        self.assertIn("exactly one project", self.validate().stderr)

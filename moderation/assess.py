@@ -113,6 +113,16 @@ def scan_files(directory: Path) -> list[str]:
     return issues
 
 
+def check_project(platform: str, name: str, directory: Path) -> list[str]:
+    """A C# project is built on every contributor's computer, so one that differs from the template is seen by a person."""
+    if platform != "csharp":
+        return []
+    template = ROOT / "templates" / platform / "StarterBot" / "StarterBot.csproj"
+    expected = template.read_text(encoding="utf-8").replace("StarterBot", name).replace("\r\n", "\n")
+    actual = (directory / f"{name}.csproj").read_text(encoding="utf-8").replace("\r\n", "\n")
+    return [] if actual == expected else [f"{name}.csproj differs from the trusted template project"]
+
+
 def check_launchers(platform: str, name: str, directory: Path) -> list[str]:
     template = ROOT / "templates" / platform / "StarterBot"
     issues: list[str] = []
@@ -224,7 +234,8 @@ def assess(base: str, head: str, owner: str) -> Verdict:
                 return Verdict("escalate", f"{target.display_name} matches an existing catalog entry and is not a new submission")
             if target.team_member_identities:
                 return Verdict("escalate", "TwinDuel team metadata needs human review")
-            issues = scan_files(directory) + scan_source(directory) + check_launchers(platform, name, directory)
+            issues = (scan_files(directory) + scan_source(directory) + check_launchers(platform, name, directory)
+                      + check_project(platform, name, directory))
             if issues:
                 return Verdict("escalate", "; ".join(issues)[:1200])
             return run_battle(directory, name, str(target.config["version"]))
