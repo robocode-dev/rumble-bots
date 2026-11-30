@@ -29,7 +29,7 @@ from scripts.validate_bot import (  # noqa: E402
     validate_bot,
 )
 
-IMAGE = "ghcr.io/robocode-dev/rumble-client@sha256:32ab3259f0ce69f319174b54ba36f4d85949c1a30ea4e65a94010b9c931acf2d"
+IMAGE = "ghcr.io/robocode-dev/rumble-client@sha256:204ff400b723f201066f2099e102cae238997b3d4b9fffe6895e46a5e663f288"
 STATUS = "bot-moderation"
 BANNED_FILE = "bots/banned.json"
 RISK_PATTERNS = (
