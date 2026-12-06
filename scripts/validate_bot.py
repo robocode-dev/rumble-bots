@@ -411,13 +411,46 @@ def excluded_bot_names(bots: list[Bot], disqualified: set[str]) -> set[str]:
             if bot.name in disqualified or any(member.name in disqualified for member in bot.team_members)}
 
 
+STARTUP_FAILURE = "startup_failure"
+INACTIVE_MEMBER = "inactive_member"
+
+
+def is_current(entry: dict[str, Any]) -> bool:
+    return entry.get("status") == "active" or (
+        entry.get("status") == "inactive" and entry.get("inactiveReason") in (STARTUP_FAILURE, INACTIVE_MEMBER)
+    )
+
+
+def project_availability(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    eligible_members = {
+        f"{entry['name']} {entry['version']}" for entry in entries
+        if is_current(entry) and not entry.get("teamMembers") and entry.get("inactiveReason") != STARTUP_FAILURE
+    }
+    result = []
+    for entry in entries:
+        if not is_current(entry):
+            result.append(entry)
+            continue
+        if entry.get("inactiveReason") == STARTUP_FAILURE:
+            result.append(entry | {"status": "inactive"})
+        elif entry.get("inactiveReason") == INACTIVE_MEMBER or any(
+            member not in eligible_members for member in entry.get("teamMembers", [])
+        ):
+            result.append(entry | {"status": "inactive", "inactiveReason": INACTIVE_MEMBER})
+        else:
+            active = entry | {"status": "active"}
+            active.pop("inactiveReason", None)
+            result.append(active)
+    return result
+
+
 def unpublished_bots(bots: list[Bot], catalog_entries: list[dict[str, Any]]) -> list[Bot]:
     """Return the bots in the tree that differ from their catalog state, which makes them submissions.
 
     A bot with no active entry that is identical to a disqualified entry is not submitted again:
     it is still disqualified, or it was reinstated unchanged by removing it from banned.json.
     """
-    active = {entry["name"]: entry for entry in catalog_entries if entry.get("status") == "active"}
+    active = {entry["name"]: entry for entry in catalog_entries if is_current(entry)}
     disqualified = {(entry.get("name"), entry.get("version"), entry.get("sourceHash"))
                     for entry in catalog_entries if entry.get("status") == "disqualified"}
     unpublished = []
@@ -439,7 +472,7 @@ def check_governance(bots: list[Bot], root: Path, owner: str) -> None:
     if owner in banned_accounts:
         raise ValidationError(f"owner `{owner}` is banned from submissions")
     catalog_entries = read_json(root / "bots" / "index.json").get("bots", []) if (root / "bots" / "index.json").exists() else []
-    catalog_by_name = {entry["name"]: entry for entry in catalog_entries if entry.get("status") == "active"}
+    catalog_by_name = {entry["name"]: entry for entry in catalog_entries if is_current(entry)}
     submitted_bots = unpublished_bots(bots, catalog_entries)
     owner_by_bot = {name: record for record in owners.get("owners", []) for name in record.get("bots", [])}
     # Every name already known, with its owner, so a new name that only looks like another owner's is refused.
@@ -544,19 +577,25 @@ def generated_catalog(bots: list[Bot], root: Path, owner: str, generated_at: dat
     # bot's version in the tree, otherwise superseded or retired, or disqualified while its name is banned.
     history = []
     published_entries: dict[tuple[Any, Any], dict[str, Any]] = {}
+    held_by_name = {}
     for entry in existing_catalog.get("bots", []):
         name, version, status = entry.get("name"), entry.get("version"), entry.get("status")
         current = current_by_name.get(name)
-        if status in ("active", "disqualified"):
+        if is_current(entry) and status == "inactive":
+            held_by_name[name] = entry
+        if is_current(entry) or status == "disqualified":
             published_entries.setdefault((name, version), entry)
         if current is not None and current.config["version"] == version:
             continue  # the current version is published again below
-        if status in ("active", "disqualified"):
+        if is_current(entry) or status == "disqualified":
             if name in disqualified_names:
                 status = "disqualified"
             else:
                 status = "retired" if current is None else "superseded"
-        history.append(entry | {"status": status})
+        historical = entry | {"status": status}
+        if status != "inactive":
+            historical.pop("inactiveReason", None)
+        history.append(historical)
     published = []
     for bot in sorted(bots, key=lambda item: item.name.casefold()):
         previous = published_entries.get((bot.name, bot.config["version"]))
@@ -565,8 +604,11 @@ def generated_catalog(bots: list[Bot], root: Path, owner: str, generated_at: dat
         entry = {"name": bot.name, "version": bot.config["version"], "platform": bot.platform, "path": bot.directory.relative_to(root).as_posix(), "sourceHash": bot.source_hash, "owner": owner_by_bot.get(bot.name, owner), "authors": bot.config["authors"], "addedAt": previous.get("addedAt", today) if previous else today, "status": status, "teamMembers": team_members}
         if bot.game_types is not None:
             entry["gameTypes"] = bot.game_types  # the rankings it enters; absent means every game type for its kind
+        held = held_by_name.get(bot.name)
+        if status == "active" and held:
+            entry.update(status="inactive", inactiveReason=held["inactiveReason"])
         published.append(entry)
-    catalog = {"schemaVersion": 1, "generatedAt": generated_at.replace(microsecond=0).isoformat().replace("+00:00", "Z"), "commit": os.environ.get("GITHUB_SHA", "local"), "bots": history + published}
+    catalog = {"schemaVersion": 1, "generatedAt": generated_at.replace(microsecond=0).isoformat().replace("+00:00", "Z"), "commit": os.environ.get("GITHUB_SHA", "local"), "bots": history + project_availability(published)}
     return catalog, owner_data
 
 
