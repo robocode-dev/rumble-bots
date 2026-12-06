@@ -111,6 +111,7 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
+      platform_alert: ${{ steps.prepare.outputs.platform_alert }}
       notice_ready: ${{ steps.prepare.outputs.unchanged == 'true' || steps.publish.outputs.published == 'true' }}
     steps:
       - uses: actions/checkout@v4
@@ -156,8 +157,19 @@ jobs:
             previous=(--previous-image "ghcr.io/robocode-dev/rumble-client@$ACCEPTED_DIGEST")
           fi
           candidate="$RUNNER_TEMP/public-candidate.json"
+          diagnostic="$RUNNER_TEMP/public-candidate.stderr"
+          result=0
           python -m moderation.recheck_catalog --catalog-commit "$GITHUB_SHA" --image "$IMAGE" \
-            --report "$RUNNER_TEMP/recheck-publication/public-recheck.json" --for-publication "${previous[@]}" > "$candidate"
+            --report "$RUNNER_TEMP/recheck-publication/public-recheck.json" --for-publication "${previous[@]}" \
+            > "$candidate" 2> "$diagnostic" || result=$?
+          if (( result != 0 )); then
+            cat "$diagnostic" >&2
+            if (( result == 3 )); then
+              alert=$(jq -ce 'select(.code == "platform_failure_cluster")' "$diagnostic")
+              printf 'platform_alert=%s\n' "$alert" >> "$GITHUB_OUTPUT"
+            fi
+            exit "$result"
+          fi
           if jq -es 'length == 2 and .[0] == .[1]' bots/index.json "$candidate" > /dev/null; then
             echo 'unchanged=true' >> "$GITHUB_OUTPUT"
             exit 0
@@ -248,3 +260,21 @@ jobs:
             "repos/$GITHUB_REPOSITORY/contents/bots/index.json?ref=main" > "$catalog"
           python -m moderation.notify_startup --catalog "$catalog" \
             --report "$RUNNER_TEMP/recheck-notices/public-recheck.json" --artifact "$ARTIFACT_ID"
+
+  notify_maintainer:
+    if: ${{ !cancelled() && needs.publish.outputs.platform_alert != '' }}
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Notify moderators of a platform-wide startup failure
+        env:
+          ALERT: ${{ needs.publish.outputs.platform_alert }}
+          GH_TOKEN: ${{ github.token }}
+        run: python -m moderation.notify_platform_failure
