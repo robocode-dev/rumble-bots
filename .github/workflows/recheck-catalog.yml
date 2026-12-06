@@ -63,10 +63,13 @@ jobs:
           from pathlib import Path
 
           from moderation.recheck import recheck
+          from moderation.recheck_manifest import build_manifest
 
           image, report_path = sys.argv[1:]
           catalog = Path(os.environ["GITHUB_WORKSPACE"]) / "catalog"
-          report = recheck(catalog, os.environ["GITHUB_SHA"], image)
+          revision = os.environ["GITHUB_SHA"]
+          expected = build_manifest(catalog, revision, image, include_inactive=True)["bots"]
+          report = recheck(catalog, revision, image)
           Path(report_path).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
           with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
               output.write("report_ready=true\n")
@@ -75,9 +78,10 @@ jobs:
           for outcome, count in sorted(outcomes.items()):
               print(f"{outcome}: {count}")
           references = (report["referenceOutcome"], report["teamReferenceOutcome"])
-          if any(result not in {"passed", "not_needed"} for result in references) or outcomes != Counter(
-              {"passed": len(report["bots"])}
-          ):
+          checked = {(row["name"], row["version"], row["sourceHash"]) for row in report["results"]}
+          required = {(row["name"], row["version"], row["sourceHash"]) for row in expected}
+          if (any(result not in {"passed", "not_needed"} for result in references)
+              or checked != required or outcomes != Counter({"passed": len(expected)})):
               raise SystemExit("The public catalog recheck did not pass. See the retained report.")
           PY
       - name: Retain the public recheck report
