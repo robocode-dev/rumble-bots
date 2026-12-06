@@ -1,0 +1,89 @@
+name: Recheck public bot catalog
+
+on:
+  schedule:
+    - cron: '43 3 1 * *'
+  workflow_dispatch:
+    inputs:
+      image_digest:
+        description: Published client digest, or leave empty to check the current image
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: public-catalog-recheck
+  queue: max
+
+jobs:
+  recheck:
+    if: github.repository == 'robocode-dev/rumble-bots' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: catalog
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: robocode-dev/rumble-bots-test
+          ref: cc2387f4bb11967487f9f741faf6a35f2fa95355
+          path: recheck-tools
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check the pinned catalog and image
+        id: check
+        working-directory: recheck-tools
+        env:
+          IMAGE_DIGEST: ${{ inputs.image_digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          image_name=ghcr.io/robocode-dev/rumble-client
+          if [[ -z "$IMAGE_DIGEST" ]]; then
+            IMAGE_DIGEST=$(docker buildx imagetools inspect "$image_name:latest" --format '{{.Manifest.Digest}}')
+          fi
+          if [[ ! "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo 'Expected a complete SHA-256 digest for the published client image.' >&2
+            exit 1
+          fi
+          image="$image_name@$IMAGE_DIGEST"
+          docker pull "$image"
+          report="$RUNNER_TEMP/public-recheck.json"
+          python - "$image" "$report" <<'PY'
+          import json
+          import os
+          import sys
+          from collections import Counter
+          from pathlib import Path
+
+          from moderation.recheck import recheck
+
+          image, report_path = sys.argv[1:]
+          catalog = Path(os.environ["GITHUB_WORKSPACE"]) / "catalog"
+          report = recheck(catalog, os.environ["GITHUB_SHA"], image)
+          Path(report_path).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+              output.write("report_ready=true\n")
+          outcomes = Counter(result["outcome"] for result in report["results"])
+          print(f"Reference: {report['referenceOutcome']}; TwinDuel: {report['teamReferenceOutcome']}")
+          for outcome, count in sorted(outcomes.items()):
+              print(f"{outcome}: {count}")
+          references = (report["referenceOutcome"], report["teamReferenceOutcome"])
+          if any(result not in {"passed", "not_needed"} for result in references) or outcomes != Counter(
+              {"passed": len(report["bots"])}
+          ):
+              raise SystemExit("The public catalog recheck did not pass. See the retained report.")
+          PY
+      - name: Retain the public recheck report
+        if: ${{ !cancelled() && steps.check.outputs.report_ready == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: public-recheck-report-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/public-recheck.json
+          if-no-files-found: error
