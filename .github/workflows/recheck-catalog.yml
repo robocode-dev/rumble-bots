@@ -21,6 +21,9 @@ jobs:
     if: github.repository == 'robocode-dev/rumble-bots' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    outputs:
+      image: ${{ steps.check.outputs.image }}
+      report_artifact: ${{ steps.report.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -41,6 +44,7 @@ jobs:
         working-directory: recheck-tools
         env:
           IMAGE_DIGEST: ${{ inputs.image_digest }}
+          PUBLISH_AVAILABILITY: ${{ vars.RUMBLE_PUBLIC_AVAILABILITY_ENABLED }}
         shell: bash
         run: |
           set -euo pipefail
@@ -64,15 +68,18 @@ jobs:
 
           from moderation.recheck import recheck
           from moderation.recheck_manifest import build_manifest
+          from moderation.startup_diagnostics import image_details
 
           image, report_path = sys.argv[1:]
           catalog = Path(os.environ["GITHUB_WORKSPACE"]) / "catalog"
           revision = os.environ["GITHUB_SHA"]
           expected = build_manifest(catalog, revision, image, include_inactive=True)["bots"]
           report = recheck(catalog, revision, image)
+          report["imageDetails"] = image_details(image)
           Path(report_path).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
           with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
               output.write("report_ready=true\n")
+              output.write(f"image={image}\n")
           outcomes = Counter(result["outcome"] for result in report["results"])
           print(f"Reference: {report['referenceOutcome']}; TwinDuel: {report['teamReferenceOutcome']}")
           for outcome, count in sorted(outcomes.items()):
@@ -80,14 +87,164 @@ jobs:
           references = (report["referenceOutcome"], report["teamReferenceOutcome"])
           checked = {(row["name"], row["version"], row["sourceHash"]) for row in report["results"]}
           required = {(row["name"], row["version"], row["sourceHash"]) for row in expected}
-          if (any(result not in {"passed", "not_needed"} for result in references)
-              or checked != required or outcomes != Counter({"passed": len(expected)})):
+          allowed = {"passed", "battle_failed"} if os.environ["PUBLISH_AVAILABILITY"] == "true" else {"passed"}
+          if (any(result not in {"passed", "not_needed"} for result in references) or checked != required
+              or sum(outcomes.values()) != len(expected) or not outcomes.keys() <= allowed):
               raise SystemExit("The public catalog recheck did not pass. See the retained report.")
           PY
       - name: Retain the public recheck report
+        id: report
         if: ${{ !cancelled() && steps.check.outputs.report_ready == 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: public-recheck-report-${{ github.run_attempt }}
           path: ${{ runner.temp }}/public-recheck.json
           if-no-files-found: error
+
+  publish:
+    if: vars.RUMBLE_PUBLIC_AVAILABILITY_ENABLED == 'true' && needs.recheck.outputs.report_artifact != ''
+    needs: recheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      notice_ready: ${{ steps.prepare.outputs.unchanged == 'true' || steps.publish.outputs.published == 'true' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.recheck.outputs.report_artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/recheck-publication
+      - name: Verify the publication inputs and recompute availability
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ${{ needs.recheck.outputs.image }}
+          ACCEPTED_DIGEST: ${{ vars.RUMBLE_RECHECK_ACCEPTED_IMAGE_DIGEST }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          main=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$main" == "$GITHUB_SHA" ]]
+          latest=$(docker buildx imagetools inspect ghcr.io/robocode-dev/rumble-client:latest --format '{{.Manifest.Digest}}')
+          [[ "$latest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          if [[ "$IMAGE" != "ghcr.io/robocode-dev/rumble-client@$latest" ]]; then
+            echo 'The checked image is not the current release. Keeping the report only.'
+            exit 0
+          fi
+          if ! gh api "repos/$GITHUB_REPOSITORY/rules/branches/main" | jq -e '
+            any(.[];
+              .type == "required_status_checks" and
+              .parameters.strict_required_status_checks_policy == true and
+              any(.parameters.required_status_checks[]; .context == "bot-moderation" and .integration_id == 5402066))
+          ' > /dev/null; then
+            echo '::error::Public availability requires the bot-moderation check and an up-to-date branch before merge.'
+            exit 1
+          fi
+          previous=()
+          if [[ -n "$ACCEPTED_DIGEST" ]]; then
+            [[ "$ACCEPTED_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+            previous=(--previous-image "ghcr.io/robocode-dev/rumble-client@$ACCEPTED_DIGEST")
+          fi
+          candidate="$RUNNER_TEMP/public-candidate.json"
+          python -m moderation.recheck_catalog --catalog-commit "$GITHUB_SHA" --image "$IMAGE" \
+            --report "$RUNNER_TEMP/recheck-publication/public-recheck.json" --for-publication "${previous[@]}" > "$candidate"
+          if jq -es 'length == 2 and .[0] == .[1]' bots/index.json "$candidate" > /dev/null; then
+            echo 'unchanged=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          cp "$candidate" bots/index.json
+          echo 'changed=true' >> "$GITHUB_OUTPUT"
+      - uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349
+        if: steps.prepare.outputs.changed == 'true'
+        id: moderator
+        with:
+          app-id: ${{ secrets.RUMBLE_MODERATOR_APP_ID }}
+          private-key: ${{ secrets.RUMBLE_MODERATOR_PRIVATE_KEY }}
+          owner: robocode-dev
+          repositories: rumble-bots
+      - uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349
+        if: steps.prepare.outputs.changed == 'true'
+        id: publisher
+        with:
+          app-id: ${{ secrets.RUMBLE_PUBLISHER_APP_ID }}
+          private-key: ${{ secrets.RUMBLE_PUBLISHER_PRIVATE_KEY }}
+          owner: robocode-dev
+          repositories: rumble-bots
+      - name: Publish the verified availability update
+        id: publish
+        if: steps.prepare.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ${{ needs.recheck.outputs.image }}
+          MODERATOR_TOKEN: ${{ steps.moderator.outputs.token }}
+          PUBLISHER_TOKEN: ${{ steps.publisher.outputs.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          main=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          [[ "$main" == "$GITHUB_SHA" ]]
+          latest=$(docker buildx imagetools inspect ghcr.io/robocode-dev/rumble-client:latest --format '{{.Manifest.Digest}}')
+          [[ "$IMAGE" == "ghcr.io/robocode-dev/rumble-client@$latest" ]]
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- bots/index.json
+          git commit -m 'chore: publish checked Rumble availability'
+          head=$(git rev-parse HEAD)
+          branch="catalog/pr-recheck-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          auth=$(printf 'x-access-token:%s' "$MODERATOR_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push origin "$head:refs/heads/$branch"
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          number=$(GH_TOKEN="$PUBLISHER_TOKEN" gh api "repos/$GITHUB_REPOSITORY/pulls" --jq .number \
+            -f title='chore: publish checked Rumble availability' -f head="$branch" -f base=main \
+            -f body="Generated availability update from [the catalog recheck]($run_url).")
+          [[ "$number" =~ ^[0-9]+$ ]]
+          reason=$(printf 'Availability recomputed from the complete recheck of %s.' "$GITHUB_SHA" | base64 -w0)
+          GH_TOKEN="$MODERATOR_TOKEN" python -m moderation.moderate --pr "$number" --sha "$head" \
+            --base-sha "$GITHUB_SHA" --kind catalog --reason-b64 "$reason" --run-url "$run_url"
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$number" | jq -e --arg head "$head" '.merged and .head.sha == $head'
+          echo 'published=true' >> "$GITHUB_OUTPUT"
+
+  notify_owners:
+    if: needs.publish.outputs.notice_ready == 'true'
+    needs: [recheck, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.recheck.outputs.report_artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/recheck-notices
+      - name: Notify owners of confirmed public startup holds
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.recheck.outputs.report_artifact }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          catalog="$RUNNER_TEMP/published-catalog.json"
+          gh api -H 'Accept: application/vnd.github.raw+json' \
+            "repos/$GITHUB_REPOSITORY/contents/bots/index.json?ref=main" > "$catalog"
+          python -m moderation.notify_startup --catalog "$catalog" \
+            --report "$RUNNER_TEMP/recheck-notices/public-recheck.json" --artifact "$ARTIFACT_ID"
