@@ -17,6 +17,27 @@ permissions:
   contents: read
 
 jobs:
+  similarity-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Compare Gorehound with its original catalog
+        run: |
+          set -euo pipefail
+          git fetch --no-tags https://github.com/robocode-dev/rumble-bots.git refs/pull/45/head
+          summary="$GITHUB_STEP_SUMMARY"
+          bash moderation/run_similarity.sh ccc1b8c93ffacc7aabeecebf6a8c187e94bbed6a 075cfc1109fc6a3a26ca53df50e4fc139a0f9528
+          grep -F 'with 9 active Java catalog entries' "$summary"
+          grep -F 'Retcon 0.2.0 has a longest match of 37 tokens' "$summary"
+
   validate:
     runs-on: ubuntu-latest
     env:

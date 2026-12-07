@@ -45,6 +45,33 @@ jobs:
         run: |
           python moderation/assess.py --base "$BASE_SHA" --head "$HEAD_SHA" --owner "$PR_OWNER" --output "$RUNNER_TEMP/moderation.json"
 
+  similarity:
+    if: ${{ !(startsWith(github.event.pull_request.head.ref, 'catalog/pr-') && github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Compare exact PR source with the Java catalog
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$PR_NUMBER" =~ ^[0-9]+$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          git fetch --no-tags origin "refs/pull/${PR_NUMBER}/head"
+          [[ "$(git rev-parse FETCH_HEAD)" == "$HEAD_SHA" ]]
+          bash moderation/run_similarity.sh "$BASE_SHA" "$HEAD_SHA"
+
   verdict:
     needs: assess
     if: ${{ always() && !(startsWith(github.event.pull_request.head.ref, 'catalog/pr-') && github.event.pull_request.head.repo.full_name == github.repository) }}
