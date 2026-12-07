@@ -15,11 +15,6 @@ import dev.robocode.tankroyale.botapi.events.RoundEndedEvent;
 import dev.robocode.tankroyale.botapi.events.ScannedBotEvent;
 import dev.robocode.tankroyale.botapi.graphics.Color;
 
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -359,18 +354,8 @@ public final class Gorehound extends Bot {
                 String.format(java.util.Locale.ROOT, "%.0f", Math.min(Math.min(getX(), getArenaWidth() - getX()),
                         Math.min(getY(), getArenaHeight() - getY()))),
                 String.format(java.util.Locale.ROOT, "%.1f", getEnergy()));
-        try {
-            Path p = Path.of(LOG + ".collisioni");
-            if (!Files.exists(p)) {
-                Files.writeString(p, "battaglia\tround\tturno\tspinge\tmiaVelocita\tgradiTraMotoENemico\tmodalita"
-                        + "\tvelNemico\tdistMuro\tenergia" + System.lineSeparator(), StandardCharsets.UTF_8,
-                        StandardOpenOption.CREATE, StandardOpenOption.APPEND);
-            }
-            Files.writeString(p, line + System.lineSeparator(), StandardCharsets.UTF_8, StandardOpenOption.CREATE,
-                    StandardOpenOption.APPEND);
-        } catch (IOException ex) {
-            System.err.println("Log non scritto: " + ex.getMessage());
-        }
+        Recorder.append(LOG + ".collisioni", "battaglia\tround\tturno\tspinge\tmiaVelocita\tgradiTraMotoENemico\tmodalita"
+                        + "\tvelNemico\tdistMuro\tenergia", line);
     }
 
     @Override
@@ -422,19 +407,9 @@ public final class Gorehound extends Bot {
                 Integer.toString(wallHits), Integer.toString(collisions), Integer.toString(skipped),
                 Integer.toString(firstSkippedTurn), String.format(java.util.Locale.ROOT, "%.2f", maxTurnMs),
                 Integer.toString(slowTurns), lastDamage, SURFER.dangerModel(), GUN.summary());
-        try {
-            Path p = Path.of(LOG);
-            if (!Files.exists(p)) {
-                Files.writeString(p, "battaglia\tround\tesito\tenergia\tspariRilevati\tcolpiCollegati\tcolpiNonCollegati"
+        Recorder.append(LOG, "battaglia\tround\tesito\tenergia\tspariRilevati\tcolpiCollegati\tcolpiNonCollegati"
                         + "\tintercettati\tmuri\tcollisioni\tturniSaltati\tprimoSaltato\tmaxMsTurno\tturniLenti"
-                        + "\tultimoDanno\tpericolo\tcannoni" + System.lineSeparator(), StandardCharsets.UTF_8,
-                        StandardOpenOption.CREATE, StandardOpenOption.APPEND);
-            }
-            Files.writeString(p, line + System.lineSeparator(), StandardCharsets.UTF_8,
-                    StandardOpenOption.CREATE, StandardOpenOption.APPEND);
-        } catch (IOException ex) {
-            System.err.println("Log non scritto: " + ex.getMessage());
-        }
+                        + "\tultimoDanno\tpericolo\tcannoni", line);
         writeGunLog(e.getRoundNumber());
         Recorder.flush();
     }
@@ -451,16 +426,7 @@ public final class Gorehound extends Bot {
                     Integer.toString(GUN.roundAllWaves[g]), Integer.toString(GUN.roundAllVirtualHits[g]),
                     String.format(java.util.Locale.ROOT, "%.2f", GUN.score(g)))).append(System.lineSeparator());
         }
-        try {
-            Path p = Path.of(LOG + ".cannoni");
-            if (!Files.exists(p)) {
-                Files.writeString(p, "battaglia\tround\tms\tcannone\tspari\tcolpi\tondeReali\tcolpiVirtualiReali"
-                        + "\tondeTutte\tcolpiVirtualiTutte\tpunteggio" + System.lineSeparator(), StandardCharsets.UTF_8,
-                        StandardOpenOption.CREATE, StandardOpenOption.APPEND);
-            }
-            Files.writeString(p, sb.toString(), StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
-        } catch (IOException ex) {
-            System.err.println("Log dei cannoni non scritto: " + ex.getMessage());
-        }
+        Recorder.append(LOG + ".cannoni", "battaglia\tround\tms\tcannone\tspari\tcolpi\tondeReali\tcolpiVirtualiReali"
+                        + "\tondeTutte\tcolpiVirtualiTutte\tpunteggio", sb.toString());
     }
 }
