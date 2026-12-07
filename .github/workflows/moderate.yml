@@ -70,12 +70,7 @@ jobs:
           [[ "$PR_NUMBER" =~ ^[0-9]+$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
           git fetch --no-tags origin "refs/pull/${PR_NUMBER}/head"
           [[ "$(git rev-parse FETCH_HEAD)" == "$HEAD_SHA" ]]
-          jar="$RUNNER_TEMP/jplag.jar"
-          curl --fail --silent --show-error --location --max-time 60 \
-            https://github.com/jplag/JPlag/releases/download/v6.3.0/jplag-6.3.0-jar-with-dependencies.jar \
-            --output "$jar"
-          echo "5f2c21e8b88ed77134effcb3a5a3ab13d188f6a3e16d401387f7479e92db9aa2  $jar" | sha256sum --check
-          python moderation/report_similarity.py --base "$BASE_SHA" --head "$HEAD_SHA" --jar "$jar"
+          bash moderation/run_similarity.sh "$BASE_SHA" "$HEAD_SHA"
 
   verdict:
     needs: assess
