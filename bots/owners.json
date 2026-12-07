@@ -2,6 +2,16 @@
   "schemaVersion": 1,
   "owners": [
     {
+      "ownerId": "SirStone",
+      "accounts": [
+        "SirStone"
+      ],
+      "bots": [
+        "Gorehound"
+      ],
+      "activeSlots": 1
+    },
+    {
       "ownerId": "flemming-n-larsen",
       "accounts": [
         "flemming-n-larsen"

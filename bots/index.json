@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-11-15T22:52:10Z",
-  "commit": "ed1652b200f656d74938b5dada9953d131d5950c",
+  "generatedAt": "2026-12-07T11:35:19Z",
+  "commit": "295e84a99a0dc1839f557e29b7f330dea60e7b80",
   "bots": [
     {
       "name": "Orbit",
@@ -154,6 +154,23 @@
         "1v1",
         "melee",
         "twinduel"
+      ]
+    },
+    {
+      "name": "Gorehound",
+      "version": "0.5.5",
+      "platform": "JVM",
+      "path": "bots/java/Gorehound",
+      "sourceHash": "sha256:453dd7d4aedbbce188c8e3b322eccfdb585083eea01768b1db85ef75f3a05206",
+      "owner": "SirStone",
+      "authors": [
+        "SirStone"
+      ],
+      "addedAt": "2026-12-07",
+      "status": "active",
+      "teamMembers": [],
+      "gameTypes": [
+        "1v1"
       ]
     },
     {
