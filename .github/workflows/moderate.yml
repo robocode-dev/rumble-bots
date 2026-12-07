@@ -45,6 +45,38 @@ jobs:
         run: |
           python moderation/assess.py --base "$BASE_SHA" --head "$HEAD_SHA" --owner "$PR_OWNER" --output "$RUNNER_TEMP/moderation.json"
 
+  similarity:
+    if: ${{ !(startsWith(github.event.pull_request.head.ref, 'catalog/pr-') && github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Compare exact PR source with the Java catalog
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$PR_NUMBER" =~ ^[0-9]+$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          git fetch --no-tags origin "refs/pull/${PR_NUMBER}/head"
+          [[ "$(git rev-parse FETCH_HEAD)" == "$HEAD_SHA" ]]
+          jar="$RUNNER_TEMP/jplag.jar"
+          curl --fail --silent --show-error --location --max-time 60 \
+            https://github.com/jplag/JPlag/releases/download/v6.3.0/jplag-6.3.0-jar-with-dependencies.jar \
+            --output "$jar"
+          echo "5f2c21e8b88ed77134effcb3a5a3ab13d188f6a3e16d401387f7479e92db9aa2  $jar" | sha256sum --check
+          python moderation/report_similarity.py --base "$BASE_SHA" --head "$HEAD_SHA" --jar "$jar"
+
   verdict:
     needs: assess
     if: ${{ always() && !(startsWith(github.event.pull_request.head.ref, 'catalog/pr-') && github.event.pull_request.head.repo.full_name == github.repository) }}
