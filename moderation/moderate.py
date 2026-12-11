@@ -17,6 +17,10 @@ CONTEXT = "bot-moderation"
 ORG = "robocode-dev"
 MODERATOR_TEAM = "rumble-moderators"
 MODERATOR_MENTION = f"@{ORG}/{MODERATOR_TEAM}"
+BOT_CONTRIBUTION_HINT = (
+    "Once your bot's version appears in the Rumble, you can get results sooner by "
+    "[contributing ranked battles](https://robocode.dev/rumble/client-guide) and prioritizing your bot."
+)
 
 
 class GitHubError(Exception):
@@ -99,10 +103,13 @@ def automated(number: int, sha: str, kind: str, reason: str, run_url: str, base_
             "event": "REQUEST_CHANGES", "commit_id": sha, "body": f"The bot cannot be accepted: {reason}",
         })
         return
+    approval = f"Automated {'catalog verification' if kind == 'catalog' else 'moderation'} passed for `{sha[:12]}`: {reason}"
+    if kind == "clean":
+        approval += f"\n\n{BOT_CONTRIBUTION_HINT}"
     # The trusted job reads the live head again immediately before every irreversible action.
     api("POST", f"pulls/{number}/reviews", {
         "event": "APPROVE", "commit_id": sha,
-        "body": f"Automated {'catalog verification' if kind == 'catalog' else 'moderation'} passed for `{sha[:12]}`: {reason}",
+        "body": approval,
     })
     if current_pr(number, sha, base_sha) is None:
         print("PR changed after approval; merge skipped")
@@ -141,7 +148,11 @@ def human_override(number: int, sha: str, comment_id: int) -> None:
     if moderation is None or moderation["state"] != "pending":
         raise GitHubError("Only a pending human escalation may be approved manually")
     status(sha, "success", "Human moderator review passed")
-    comment(number, f"@{moderator} accepted the escalated moderation for `{sha[:12]}`: {match.group(2).strip()}\n\nMerge remains a human action.")
+    comment(
+        number,
+        f"@{moderator} accepted the escalated moderation for `{sha[:12]}`: {match.group(2).strip()}"
+        f"\n\nMerge remains a human action.\n\n{BOT_CONTRIBUTION_HINT}",
+    )
 
 
 def main() -> int:
