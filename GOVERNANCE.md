@@ -12,7 +12,11 @@ Moderators resolve name-squatting, lost-account recovery, license complaints, an
 
 The project owner currently handles moderation exceptions. Routine submissions continue through automated moderation while the owner is unavailable. Cases that need a maintainer decision stay pending until an authorized maintainer can review them.
 
-Community members interested in helping are welcome to reach out to the Rumble maintainer. If the workload grows or backup coverage is needed, the maintainer can invite someone to help. Every Rumble maintainer also serves as a moderator. During onboarding, an organization owner or team maintainer adds the new maintainer to `rumble-moderators`, checks that the team has Write access to `rumble-bots`, and verifies that the new maintainer can use the manual approval workflow. Walk through an escalated pull request together so the backup can review the evidence, record a decision and merge through the normal branch rules.
+### Becoming a Rumble Bot moderator or maintainer
+
+1. **Get in touch.** Contact project owner [Flemming N. Larsen](https://github.com/flemming-n-larsen) with your GitHub username, the bot languages or moderation tasks you can help with, and when you are available. The project owner can invite help when workload or backup coverage calls for it.
+2. **Agree on the responsibilities.** A Rumble Bot moderator reviews escalations and handles disputes. If the project owner invites you to take on broader Rumble operations, such as maintaining the automation, agree on those responsibilities and the repository access you need. Every Rumble maintainer also serves as a moderator.
+3. **Set up and verify access.** An organization owner or team maintainer adds the invitee to `rumble-moderators`, checks that the team has Write access to `rumble-bots`, and verifies that the invitee can use the manual approval workflow. Walk through an escalated pull request together, including how to review the evidence, record a decision and merge through the normal branch rules.
 
 Maintainers disclose conflicts of interest and leave their own bots, account disputes and appeals to another authorized maintainer. If nobody else can review the case, it stays pending. Maintainers follow the required checks and branch rules. Removing a member from the team revokes their team-based moderation authority.
 
