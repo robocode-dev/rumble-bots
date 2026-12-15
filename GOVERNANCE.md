@@ -20,7 +20,7 @@ The project owner currently handles moderation exceptions. Routine submissions c
 
 Maintainers disclose conflicts of interest and leave their own bots, account disputes and appeals to another authorized maintainer. If nobody else can review the case, it stays pending. Maintainers follow the required checks and branch rules. Removing a member from the team revokes their team-based moderation authority.
 
-A maintainer can check recovery as needed. Run source validation and catalog generation locally in an isolated copy using test bots and local output. Run any optional GitHub workflow or Moderator App checks in a dedicated test repository with test credentials. Keep all test catalogs and results out of production repositories and public rankings.
+A maintainer can check recovery as needed. Run source validation and catalog generation locally in an isolated copy using test bots and local output. Run any GitHub workflow or Moderator App checks only in Test Rumble, using `robocode-dev/rumble-bots-test` and test credentials. Never run the recovery exercise against the public Rumble or send test catalogs or results there.
 
 ## Moderator App registration
 
