@@ -1,0 +1,10 @@
+{
+  "name": "XiaoQi",
+  "version": "1.0.0",
+  "authors": ["weiha"],
+  "description": "Circular-strafing 1v1 bot with wall-bounce lead prediction, radar lock and energy-aware firepower.",
+  "platform": "Python",
+  "programmingLang": "Python 3.11+",
+  "gameTypes": ["1v1"],
+  "license": "Apache-2.0"
+}
