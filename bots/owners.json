@@ -55,6 +55,16 @@
         "MizumoriBot"
       ],
       "activeSlots": 1
+    },
+    {
+      "ownerId": "wsy2026-ops",
+      "accounts": [
+        "wsy2026-ops"
+      ],
+      "bots": [
+        "XiaoQi"
+      ],
+      "activeSlots": 1
     }
   ]
 }
