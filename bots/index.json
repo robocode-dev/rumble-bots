@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-19T08:25:39Z",
-  "commit": "2489739573a0609f05f0e127f36ced5620c78b10",
+  "generatedAt": "2026-12-23T02:29:53Z",
+  "commit": "e1a75a3d7c835912d0063982b6f0f4636f4836e4",
   "bots": [
     {
       "name": "Orbit",
@@ -148,6 +148,25 @@
         "Flemming N. Larsen"
       ],
       "addedAt": "2026-09-15",
+      "status": "active",
+      "teamMembers": [],
+      "gameTypes": [
+        "1v1",
+        "melee",
+        "twinduel"
+      ]
+    },
+    {
+      "name": "GigixBot",
+      "version": "2.0.0",
+      "platform": "Python",
+      "path": "bots/python/GigixBot",
+      "sourceHash": "sha256:e22d4a1a9b8f328517f29dbdb7880bfd813ef6c1551fb161e0474c4c6c08951b",
+      "owner": "gigix",
+      "authors": [
+        "Jeff Xiong"
+      ],
+      "addedAt": "2026-12-23",
       "status": "active",
       "teamMembers": [],
       "gameTypes": [

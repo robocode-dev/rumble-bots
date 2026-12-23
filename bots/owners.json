@@ -36,6 +36,16 @@
       "slotLimit": 20
     },
     {
+      "ownerId": "gigix",
+      "accounts": [
+        "gigix"
+      ],
+      "bots": [
+        "GigixBot"
+      ],
+      "activeSlots": 1
+    },
+    {
       "ownerId": "robocode-rumble-test",
       "accounts": [
         "robocode-rumble-test"
