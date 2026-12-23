@@ -1,0 +1,19 @@
+{
+  "name": "GigixBot",
+  "version": "2.0.0",
+  "authors": [
+    "Jeff Xiong"
+  ],
+  "description": "Anti-gravity kite with tuned repulsion constants, plus a wave-defense module adapted from MizumoriBot 0.6.0-rc1 (Apache-2.0, by saka2279) and Mizumori-style firepower rules. Fires adaptive-power bullets with a widened geometric fire gate.",
+  "platform": "Python",
+  "programmingLang": "Python 3.11+",
+  "gameTypes": [
+    "1v1",
+    "melee",
+    "twinduel"
+  ],
+  "countryCodes": [
+    "cn"
+  ],
+  "license": "Apache-2.0"
+}
